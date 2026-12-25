@@ -35,6 +35,15 @@ documented here; it may be unavailable on your deployment.
   `/public/:app_tid/:resource_ma/:public_code`, `/sdk.js`, `/sdk.mjs`,
   `/sdk-ui.js`, `/sdk-ui.mjs`, `/_tfl5/vendor/:file`, `/ws/chat`,
   `/ws/durable/subscribe`).
+- **Unknown body keys on list endpoints (since 2026-12-18):** a key the endpoint does not read is refused with 400
+  `unknown_field`, and `field` names it. Before, it was ignored, so a misspelt filter returned the unfiltered list.
+  - Covered: `/app/doc/list`, `/app/member/list`, `/app/roles/list`, `/app/acl/list`, `/app/file/list`,
+    `/app/file/site-list`, `/app/file/trash-list`, `/app/release/list`, `/app/bundle/list`, `/app/domain/list`,
+    `/app/domain/whitelist/list`, `/app/durable/mail-grant/list`, `/app/audit/list`, `/app/msg/channel/list`,
+    `/app/listing/request`, `/org/member/list`, `/org/invite/list`, `/org/msg/export/list`, `/msg/channel/manage_list`,
+    `/msg/mentions/list` and the `/admin/*` lists.
+  - Exceptions: `/admin/public-form/list` also accepts `admin_app_tid`. `/app/resource/list` still ignores unknown
+    keys, because a v2 page's `sources` may post any arguments to it.
 - **Identifiers (`tid`)** are prefixed, hyphenated UUIDs: `u-…` users,
   `a-…` apps, `r-…` resources *and* roles, `d-…` docs and file rows,
   `g-…` groups, `sh-…` shares, `iv-…` invites, `src-…` signed sources,
@@ -1126,6 +1135,10 @@ being silently dropped. Use [`/app/acl-set`](#post-appacl-set) or the
 - Side effects on create: an encryption key is provisioned for the app, an
   `app.create` audit event is recorded and the owner's app counters are
   incremented atomically.
+- `region` is **not** accepted here: a Manager sending it gets HTTP 400 with
+  code `app_update_region_admin_only` and nothing is written. The declared
+  data region is set by a platform operator and audited (`app.region`,
+  from → to); it is shown read-only on `/app/get` and `/app/list`.
 - Full-resolution logo: upload separately (e.g. to
   `assets/logo.<ext>`) — see [Publishing](#publishing-a-frontend).
 
@@ -1137,7 +1150,9 @@ or through a role (`[r-…]`) or group token — minus any app where one of
 the caller's tokens sits in `noaccess`. Soft-deleted apps excluded.
 
 **Response data:** array of `{tid, name, description, icon, single_page,
-used_storage, created_at, updated_at}`, sorted by `created_at DESC`.
+used_storage, created_at, updated_at, mobile, code, region}`, sorted by
+`created_at DESC`. `region` is the declared data-region code or `null`
+(not declared).
 
 ### POST /app/get
 
@@ -1162,6 +1177,25 @@ user_max_apps, user_max_total_storage}`), plus:
 - **`domains_quota`** — `{max, used}`, or **`null`** when the quota could
   not be resolved. Null means *unknown*, never zero and never unlimited;
   the server declines to guess, so a UI must not either.
+- **`region` / `region_label_vi` / `region_label_en`** — the app's
+  **declared data region** (a preference recorded for contracts and
+  cross-border filings; it does **not** move or pin where data is stored).
+  `region` is the stable code or `null` when not declared; the labels are
+  resolved from the operator-curated catalogue and are `null` when the code
+  is absent or no longer in the catalogue. Read-only here: only a platform
+  operator assigns it.
+
+### POST /app/region/list
+
+**Auth:** Any signed-in account.
+
+**Body:** `{}`.
+
+**Response data:** active declared-region catalogue, ordered by
+`sort_order, code`:
+`{code, label_vi, label_en, sort_order}[]`. Used to render labels and
+choices; an inactive region is omitted (an app already carrying it keeps
+its value and still gets its labels on `/app/get`).
 
 An unknown or inaccessible `tid` also answers `access_denied` — by
 design you cannot tell "no such app" from "not yours".
@@ -1194,7 +1228,12 @@ of the ladder in.
 
 **Body:** every ACL field is optional; omitted = preserve. There are six
 arrays — a `developers` key was retired from the API surface and is
-silently dropped if you send it.
+dropped if you send it (tolerated, never stored).
+
+**Unknown keys are refused (since 2026-12-17).** Any other key ⇒ 400 `acl_set_unknown_field`, `field` names it,
+nothing is written — a typo such as `noacess` used to answer `result:true` and block nobody. Tolerated: `developers`,
+and `tid` when it equals `app_tid`. The same rule holds for the bucket names inside `grants` on
+`/app/acl/bulk-import`, and for `/app/doc/acl-set` and `/app/file/acl-set` below.
 ```json
 {
   "app_tid":    "a-xxx",   // required
@@ -1337,10 +1376,11 @@ Nothing changes; the owner's `/pending` reads `declined`. Not open →
 
 ### POST /app/invite-user
 
-**Auth: Editor on `app_tid` is the floor.** When the `role_tids` list is
-empty *after* the app-membership filter below — including the case where
-you sent none — the call also writes a direct grant in the app's `readers` list, so it
-takes the level that bucket demands and the gate becomes **Designer**.
+**Auth: Manager on `app_tid` is the floor** — since the 2026-12-17 server build (R2: «Owner appoints Managers,
+Managers hand out every other grant»). Every invite hands over a grant — a role membership, or, when the
+`role_tids` list is empty *after* the app-membership filter below, a direct grant in the app's `readers` list —
+so no invite is cheaper than Manager. Before that build the floor was Editor (Designer for the roleless
+invite). The table below can only RAISE it.
 
 An invite that names roles costs **what joining those roles hands over** —
 the same price as granting it directly, so this door is never the cheaper
@@ -1348,8 +1388,7 @@ one:
 
 | A named role is listed in… | The invite costs |
 |---|---|
-| nothing but its own membership, or the app's `editors` or `readers` | **Editor** |
-| the app's `designers` or `developers` | **Manager** |
+| nothing but its own membership, or the app's `editors`, `readers`, `designers` or `developers` | **Manager** |
 | the app's `managers` | **Owner** |
 | any resource's `managers`, `designers`, `authors`, `editors`, `readers` or `deletable` | **Manager** — what `/app/resource/update` costs |
 
@@ -1608,6 +1647,25 @@ Codes: `config_patch_empty` (neither form supplied, HTTP 400),
 `config_too_large` (a single patch may not exceed 256 KB serialised,
 HTTP 413).
 
+**Key the platform reads — `device_drivers`** (since 2026-12-18; Studio › App config › *Device access*). The device
+drivers this app's v2 pages may use: a list of distinct names from the shell's driver table (`camera.photo`,
+`location`, …). Anything else — not a list, not a name, a name the platform does not have, a duplicate — is refused
+with 400 `device_driver_invalid`, `field: "device_drivers"`, nothing saved. Absent = none: `/app/site/put` refuses a
+v2 page or component that uses a driver (a `device` step, or a key of the page's `watch`) the app has not declared,
+naming the driver and where it sits (`tree`, `watch.<name>`). A driver the platform does not have at all is refused
+the same way whatever is declared. The phone reads the list (`/app/config/get {key: "device_drivers"}`) to tell people
+what the app uses.
+
+### POST /app/device/drivers
+
+**Auth:** Reader on `app_tid`. **Body:** `{app_tid, lang?}` (`vi` · `en`, default `en`; another ⇒ 400 `unknown_field`).
+**Answer:** `data: {drivers: [{name, live, label_key, label, args: [{key, type, required, default}]}], declared: [..]}` —
+the shell core's own driver table (`live` = a `watch` stream, else a one-shot step), each with the reader label the
+phone shows in that language, plus this app's `device_drivers`.
+The phone shell does not call this endpoint. `GET /app/screen` carries `data.device_drivers` (names only; `[]` when
+nothing is declared) to whoever may read the page, including a stranger opening a listed public app. The shell labels
+those names from its own `device.<name>` strings for its «This app uses: …» sheet.
+
 **Key the platform reads — `login_required`** (Studio › App config ›
 *Sign-in before opening pages*). The JSON `true` — nothing else — makes a
 browser that opens a page of this app without a session go first to
@@ -1674,11 +1732,21 @@ user cannot enumerate the roster or read your hook source.
   "hooks":       [ { "type": "...", ... } ], optional, default []
   "readers":     ["..."], "editors": ["..."],   optional per-resource ACL
   "deletable":   ["..."], "noaccess": ["..."],
-  "audit_writes": false                     optional
+  "row_acl_default": { ... },               optional — see row_acl_default below
+  "audit_writes": false,                    optional
+  "status": 1, "sharing": true,             optional (since 2026-12-17) — as on /app/resource/update
+  "before_create_code": "...", "after_create_code": "...",      optional (since 2026-12-17)
+  "before_update_code": "...", "after_update_code": "...",      — the JS hooks, as on update
+  "before_del_code": "..."
 }
 ```
 
 **Response:** `{data:{tid, ma, name}}`.
+
+**Unknown keys are refused (since 2026-12-17)** with 400 `resource_update_unknown_field` (`field` names it) and
+**no resource is created**. Before that build `status`, `sharing` and the five `*_code` hooks were not taken here and
+were dropped silently (`result:true`, no guard) — they are now set at creation. `author`, `created_at`, `updated_at`,
+`deleted_at` (what a cloned `/app/resource/get` carries) are tolerated and ignored.
 
 **Notes:**
 - `(app_tid, ma)` is unique among active resources; duplicates are a soft
@@ -1837,36 +1905,61 @@ Bad shape → `hook_invalid_shape`.
 
 ### JS code hooks
 
-Beyond the declarative rules, a resource carries four nullable code
+Beyond the declarative rules, a resource carries five nullable code
 fields — `before_create_code`, `after_create_code`, `before_update_code`,
-`after_update_code` — holding **JavaScript** that runs in a sandbox on
-the server at the doc lifecycle. They are set through
+`after_update_code`, `before_del_code` — holding **JavaScript** that runs
+in a sandbox on the server at the doc lifecycle. They are set through
 `/app/resource/update` (and readable only by owner/managers).
+
+**Every write path runs them** (since 2026-12-15): the `/app/doc/*`
+routes, a [WASM operator](#wasm-operators--tenant-server-side-code)'s
+`host_mutate`, and the signed `/ingest`. Before that date the operator and
+ingest paths ran no hook, so a rule written as a hook held over HTTP only.
+`ctx.via` says which path is asking, for a rule that should not hold on one
+of them. An operator that runs **as** a hook writes without running hooks
+again (that would recurse).
 
 The code sees one global, `ctx`:
 
 ```js
 ctx = {
   event: "before_create",     // which hook is firing
-  data:  { ... },             // the incoming payload — mutable in before_*
+  data:  { ... },             // the incoming payload — mutable in before_create / before_update
   doc:   { tid, resource_tid, author, data } | null,
-                              // before_update: the row as stored now;
+                              // before_update / before_del: the row as stored now;
                               // after_*: the row as written; before_create: null
   old_doc: { tid, resource_tid, author, data } | null,
                               // after_update: the row before this write; else null
   user: { tid, username, roles: ["r-…"], groups: ["G_author", "g-…"] },
-                              // the caller's role and group tids in THIS app
+                              // the writer's role and group tids in THIS app — the caller,
+                              // the user an operator acts as, or a source's service principal
   resource: { tid, ma },
   app: { tid },
-  now_ms: 1700000000000,
+  now_ms: 1700000000000,      // the server's clock
+  via: "http",                // "http" | "operator" | "ingest"
   reject: function (msg, code) { /* throws */ },
 }
 ```
 
-A `before_*` hook's mutations to `ctx.data` are what gets written;
-calling `ctx.reject(...)` blocks the write (`code: "hook_reject"`, with
-your own tag folded into the message). `after_*` hooks are side-effect
-only — their return value is ignored.
+A `before_create` / `before_update` hook's mutations to `ctx.data` are
+what gets written; calling `ctx.reject(...)` blocks the write
+(`code: "hook_reject"`, with your own tag folded into the message).
+`before_del_code` only decides: the row to be deleted is `ctx.doc`, and
+`ctx.reject(...)` keeps it. `after_*` hooks are side-effect only — their
+return value is ignored, and on an operator write they run once its
+transaction has committed.
+
+So "a grade is locked once its window closes; only the principal can
+reopen it" is one rule on `before_update_code` (and the same check on
+`before_del_code`):
+
+```js
+const principal = ctx.user.roles.includes("r-…");   // the principal's role tid
+if (!principal && ctx.now_ms > (ctx.doc.data.open_until || 0))
+  ctx.reject("This grade is locked", "locked");
+if (!principal && "open_until" in ctx.data && ctx.data.open_until !== ctx.doc.data.open_until)
+  ctx.reject("Only the principal can reopen a grade", "reopen");
+```
 
 `doc.data` / `old_doc.data` hold the row's plain (level-0) fields only —
 fields stored encrypted (level 1+) are not in them. `user.roles` are the
@@ -1883,6 +1976,42 @@ JS standard library. Anything needing network or heavier compute belongs
 in a [WASM operator](#wasm-operators--tenant-server-side-code) or a
 `webhook` hook.
 
+**When a hook does not finish (since 2026-12-17):** the 100 ms are the hook's OWN run — they start when your code
+starts, not while the server builds the sandbox or waits for a free worker.
+- `hook_timeout` (400) — your code was still running at 100 ms. Retrying will not help; make the hook cheaper.
+- `hook_busy` (400) — the server had no free worker within 2 s, so the hook never ran. Retry (with a bound).
+- After either one from a **before** hook, **nothing was written** — the hook runs before the write, so a retry
+  cannot double a row. An **after** hook's failure never fails the call (the write is already committed).
+
+### `row_acl_default` — the ACL every NEW row of a resource gets (since 2026-12-17)
+
+Accepted by `/app/resource/create` and `/app/resource/update` (Manager, like the rest of those calls); returned by
+`/app/resource/get` as `data.row_acl_default` to the app owner/Managers only (others see empty arrays).
+
+```json
+"row_acl_default": {
+  "editors":   ["$author", "u-…", "[r-…]"],   optional — omitted = keep (update) / empty (create); [] = clear
+  "readers":   ["$author", "[r-qtv]"],
+  "deletable": ["$author"],
+  "noaccess":  []
+}
+```
+
+- It is **not a gate**. The resource's own `editors` / `readers` / `deletable` / `noaccess` remain its L2 gate
+  ([acl-model §6](acl-model.md)); these four are what the server WRITES into a new row's own arrays (L3).
+- Applied on every create path: `/app/doc/create`, `/app/doc/create-batch` (and `/app/doc/import`),
+  `/app/doc/create-many`, the create branch of `/app/doc/upsert`, a WASM operator's `host_mutate` create, and
+  `POST /ingest/:source_tid`.
+- Per array: what the caller SENT wins — only the app owner or a Manager may send one (anyone else gets
+  `acl_at_create_manager_only`, [acl-model §1](acl-model.md)); an omitted array takes the default.
+- `$author` is replaced by the creating user's tid when the row is written. On `/ingest` there is no person, so the
+  token is dropped. Any other `$…` token is refused: 400 `row_acl_default_invalid`, `field` names the array.
+- Existing rows are not touched — set those with `/app/doc/acl-set`.
+
+Typical use — a table every staff member writes but where each sees only their own rows (contacts):
+`editors` of the resource = the staff (so they may create); `row_acl_default` = `{readers: ["$author", <admins>],
+editors: ["$author", <admins>], deletable: ["$author", <admins>]}`.
+
 ### POST /app/resource/update
 
 **Auth:** Manager on `app_tid`.
@@ -1895,13 +2024,22 @@ preserve.
   "name?", "description?", "fields?", "status?", "sharing?", "hooks?",
   "before_create_code?", "after_create_code?",
   "before_update_code?", "after_update_code?",
+  "before_del_code?",
   "readers?":   ["..."],
   "editors?":   ["..."],
   "noaccess?":  ["..."],
   "deletable?": ["..."],
+  "row_acl_default?": { "editors?": [], "readers?": [], "deletable?": [], "noaccess?": [] },
   "audit_writes?": true
 }
 ```
+
+**Unknown keys are refused (since 2026-12-17).** Any other key ⇒ 400 `resource_update_unknown_field`, `field` names
+it, and **nothing** of the call is written. Before that build such keys were dropped and the call still answered
+`result:true` — a typo (`readres`) or a field this call does not set (`managers`, `designers`, `authors`) saved
+nothing, silently. Tolerated so that sending back what `/app/resource/get` returned keeps working: `author`,
+`created_at`, `updated_at`, `deleted_at`, and `ma` when it equals the resource's own (a different `ma` ⇒ 400
+`resource_update_field_refused` — `ma` cannot be renamed here).
 
 **Per-resource ACL:** `readers / editors / noaccess /
 deletable` set the resource's own ACL arrays (the same seven arrays
@@ -1919,7 +2057,7 @@ resource's `editors` / `deletable`.
 
 > **`/app/doc/acl-set` is the exception: it does not consult the
 > resource ACL at all.** Its gate is app-level Editor plus the doc's own
-> ACL (owner/manager or the doc's author) — the resource layer is not in
+> ACL (app owner/Manager; the doc's author too until 2026-12-16) — the resource layer is not in
 > the path.
 >
 > So a caller excluded by a resource's `noaccess`, or simply absent from
@@ -1996,6 +2134,13 @@ server — [acl-model §5](acl-model.md#5-per-row-acl--docs--files)) and scope, 
   "cursor":          "1735689600000|d-xxx"   optional keyset cursor
 }
 ```
+Also optional:
+- `sort`: `[{key, dir: "asc"|"desc"}]`, at most 3, each key a level-0 field. Refused together with `cursor`; a sorted page has no `next_cursor`.
+- `with_total: true`: the answer carries `total`, the rows matching the same predicates. Refused together with `cursor`.
+- `search: {q, fields}`: rows where any of 1–5 level-0 `fields` contains `q`, case-insensitive.
+
+**Unknown keys are refused (since 2026-12-18):** any other top-level key ⇒ 400 `unknown_field`, `field` names it,
+no rows returned. Before, it was ignored: a misspelt `wher` or `deleted` answered with the UNFILTERED rows.
 
 **Paging.** Two modes:
 
@@ -2145,6 +2290,10 @@ the app's `aggregates` list, see above) · `resource_not_found`
 
 **Auth:** Editor on `app_tid`.
 
+**Unknown keys are refused (since 2026-12-18):** any other top-level key ⇒ 400 `unknown_field`, `field` names it,
+nothing written (before: ignored — `noacess` saved an unfenced row with `result:true`). Each `items[i]` takes only
+`data` + the four ACL arrays; another key there is refused the same way.
+
 **Body:**
 ```json
 {
@@ -2237,6 +2386,9 @@ message starts with `items[i]: `).
 ACL is consulted too, exactly as `/app/doc/update` does — see "per-row ACL"
 below.
 
+**Unknown keys are refused (since 2026-12-18):** any other top-level key ⇒ 400 `unknown_field`, `field` names it,
+nothing written (before: ignored — `noacess` saved an unfenced row with `result:true`).
+
 **Body:**
 ```json
 {
@@ -2281,8 +2433,8 @@ branches:
 its gate. On the update branch the matched row's ACL applies: a caller in
 its `noaccess`, or missing from an explicit `editors` list, gets
 `access_denied` and the row is left untouched — the same answer
-`/app/doc/update` gives. The app owner/Manager and the row's author always
-pass.
+`/app/doc/update` gives. The app owner/Manager always pass; the row's author
+does not (since 2026-12-16 — the author only records who created the row).
 
 **Response:**
 ```json
@@ -2320,6 +2472,9 @@ header stating why — the reason is recorded.
 **Auth:** Editor on `app_tid` (app-level Editor; the new doc inherits
 app-level ACL since it has no per-doc ACL yet — author becomes the
 caller).
+
+**Unknown keys are refused (since 2026-12-18):** any other top-level key ⇒ 400 `unknown_field`, `field` names it,
+nothing written (before: ignored — `noacess` saved an unfenced row with `result:true`).
 
 **Body:**
 ```json
@@ -2375,11 +2530,13 @@ form to show that field as an input and preview again with it.
 
 **Auth:** Editor on app; the doc's own ACL also gates. Body shape: `{app_tid, tid, data?, editors?, readers?,
 deletable?, noaccess?}`. The four ACL arrays are accepted only from the app
-owner/Manager or the doc's author (the `/app/doc/acl-set` rule); any other
+owner/Manager (the `/app/doc/acl-set` rule; the doc's author too, until 2026-12-16); any other
 caller sending one gets `access_denied` and nothing — data included — is
 written. Omitted `data` preserves the stored data. Fires
 `before_update` + `after_update` hooks. Not-found → `{"msg":"Doc not
-found or already deleted","code":"not_found"}`.
+found or already deleted","code":"not_found"}`. Any other top-level key ⇒ 400 `unknown_field`
+naming it, nothing written (since 2026-12-18; `expect_updated_at` is accepted, and `resource_ma` is tolerated —
+scripts send it, the row already names its table).
 
 ### POST /app/doc/del
 
@@ -2387,14 +2544,16 @@ found or already deleted","code":"not_found"}`.
 owner/manager, doc author, or a member of the row's `deletable` list).
 
 **Body:** `{app_tid, tid}`. Soft delete; fires `before_del` +
-`after_del` hooks.
+`after_del` hooks. The resource's `before_del_code` (JS, since 2026-12-15)
+runs at `before_del` and may refuse (`code: "hook_reject"`); the row stays.
 
 ### POST /app/doc/acl-set
 
-**Auth:** Editor on app + (owner/manager OR doc author).
+**Auth:** the app's owner or a Manager — **not** the doc's author (2026-12-15), and no row access is asked, so an
+owner/Manager locked out of a row can name themselves back in (2026-12-17).
 
 **Body:** `{app_tid, tid, editors?, readers?, deletable?, noaccess?}`.
-Omitted = preserve.
+Omitted = preserve. Any other key ⇒ 400 `acl_set_unknown_field` naming it, nothing written (since 2026-12-17).
 
 **Response `data`:** `{tid, acl_updated: true}` — and nothing else.
 Unlike [`/app/file/acl-set`](#post-appfileacl-set), this endpoint does
@@ -2519,7 +2678,9 @@ Unset scope returns `{field_map: {}, my_bindings: []}`.
 
 ### POST /app/scope/set
 
-**Auth:** Designer on `app_tid`.
+**Auth:** Manager on `app_tid` — since the 2026-12-17 server build (R2), for both `field_map` and the
+bindings. `field_map` decides which column fences a person's rows, so rewriting it re-draws every block; before
+that build a Designer could set bindings.
 
 **Body:** three optional patch modes, applied in order (`field_map`,
 then `bindings` replace, then `bindings_patch`):
@@ -2532,6 +2693,9 @@ then `bindings` replace, then `bindings_patch`):
   "bindings_patch?": { "<user_tid>": [ ... ] }       // per-user: array=set, null=delete
 }
 ```
+
+**Unknown keys are refused (since 2026-12-17):** any other top-level key ⇒ 400 `unknown_field`, `field` names it,
+nothing written (`binding` for `bindings` used to answer `result:true` and fence nobody).
 
 **Validation:** `field_map` must be object or null
 (`scope_field_map_invalid`); `bindings` must be object or null
@@ -2767,7 +2931,8 @@ Files live in two stages — `release` (live) and `test` (staging).
 **Auth:** Editor on `app_tid`. **Overwriting** a path that already has a
 file row also needs that row's own ACL to admit you at Editor level — the
 [per-row decision order](acl-model.md#5-per-row-acl--docs--files): the row's
-`noaccess` vetoes; the app owner, an app manager and the row's author pass;
+`noaccess` vetoes; the app owner and an app manager pass (the row's author
+no longer does, since 2026-12-16);
 a row with any explicit ACL lets only its `managers` and `editors` replace
 it; a row with none inherits your app-level Editor. A refusal is
 `access_denied`. In a batch, every path is checked before anything is
@@ -2964,7 +3129,8 @@ Returns `{freed, is_dir, tid, trashed_at}`.
   "deletable": [], "noaccess": [], "stage": "release" }
 ```
 Every array field defaults to `[]` (replace; omitted=clear). 404 if
-no row.
+no row. Any other key ⇒ 400 `acl_set_unknown_field` naming it, nothing written (since 2026-12-17) — before that a
+typo (`noacess`) answered `result:true` and CLEARED `noaccess`, because the call replaces all five arrays.
 
 **Response `data`:** `{path, managers, editors, readers, deletable,
 noaccess}` — and those arrays are **what was stored, not what you
@@ -3167,12 +3333,13 @@ author, created_at, updated_at}, ...]`.
 **Auth:** Manager on `app_tid`.
 
 **Body:** `{app_tid, name, description?, members?: []}`.
-`(app_tid, name)` unique — duplicate → BadRequest.
+`(app_tid, name)` unique — duplicate → BadRequest. Any other key ⇒ 400 `unknown_field` naming it, no role created
+(since 2026-12-17; `member` for `members` used to create a role with nobody in it).
 
 ### POST /app/role/edit
 
 **Auth:** Manager. Body: `{app_tid, tid, name?, description?,
-members?}` — omitted = preserve.
+members?}` — omitted = preserve. Any other key ⇒ 400 `unknown_field` naming it, nothing written (since 2026-12-17).
 
 ### POST /app/role/del
 

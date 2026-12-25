@@ -544,11 +544,18 @@ async function main() {
   // Last, because it changes who owns the smoke app. (The demo plan allows
   // one app per user, so the smoke cannot create a second one to hand over.)
   console.log("ownership transfer");
-  await step(
-    "apps.transferOwnership(new_owner_tid, keepOldAsManager)",
+  // The transfer is an offer: nothing changes until the recipient accepts.
+  const offer = await step(
+    "apps.transferOwnership files an offer",
     () => tfl5.apps.transferOwnership(appTid, peerTid, { keepOldAsManager: true }),
+    (r) => r?.status === "pending" && r?.to === peerTid && typeof r?.offer_tid === "string",
   );
+  await step("owner reads the offer as pending", () => tfl5.apps.ownershipOffer(appTid), (r) => r?.offer_tid === offer?.offer_tid && r?.status === "pending");
+  await step("recipient does not own the app before accepting", () => peer.apps.list(), (r) => Array.isArray(r) && !r.some((a) => a.tid === appTid));
+  await step("recipient sees the offer", () => peer.apps.receivedOwnershipOffers(), (r) => Array.isArray(r) && r.some((o) => o.offer_tid === offer?.offer_tid && o.app_tid === appTid));
+  await step("recipient accepts", () => peer.apps.acceptOwnershipOffer(offer?.offer_tid), (r) => r?.status === "accepted" && r?.app_tid === appTid);
   await step("the new owner sees the app", () => peer.apps.list(), (r) => Array.isArray(r) && r.some((a) => a.tid === appTid));
+  await step("owner's view of the offer reads accepted", () => peer.apps.ownershipOffer(appTid), (r) => r?.offer_tid === offer?.offer_tid && r?.status === "accepted");
 
   console.log("error mapping");
   try {

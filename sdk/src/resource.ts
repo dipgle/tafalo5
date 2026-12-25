@@ -169,9 +169,12 @@ export class ResourceClient<T extends Record<string, unknown> = Record<string, u
    *
    *  The `*_code` fields are server-side JS guards run in a sandbox
    *  (≤100ms, no network/files) on the matching event. The code sees a global
-   *  `ctx` — `ctx.data` (the record, mutable in before_*), `ctx.doc`/`old_doc`,
-   *  `ctx.user`, `ctx.now_ms`, and `ctx.reject(msg, code?)` to block the write.
-   *  Pass `""` to clear a guard. See docs/data.md (code guards). */
+   *  `ctx` — `ctx.data` (the record, mutable in before_create/before_update),
+   *  `ctx.doc`/`old_doc`, `ctx.user`, `ctx.now_ms`, `ctx.via` (`"http"`,
+   *  `"operator"` or `"ingest"` — every write path runs them), and
+   *  `ctx.reject(msg, code?)` to block the write. `before_del_code` guards a
+   *  delete: the record is `ctx.doc`. Pass `""` to clear a guard. See
+   *  docs/data.md (code guards). */
   async putSchema(def: {
     name?: string;
     description?: string;
@@ -188,6 +191,7 @@ export class ResourceClient<T extends Record<string, unknown> = Record<string, u
     after_create_code?: string;
     before_update_code?: string;
     after_update_code?: string;
+    before_del_code?: string;
   }): Promise<{ tid: string }> {
     const tid = await this.resolveTid();
     return this.http.post("/app/resource/update", { tid, ...def });
@@ -249,6 +253,7 @@ export interface ResourceDef {
   after_create_code?: string;
   before_update_code?: string;
   after_update_code?: string;
+  before_del_code?: string;
   [k: string]: unknown;
 }
 

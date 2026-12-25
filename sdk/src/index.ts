@@ -208,7 +208,16 @@ export { PlatformClient } from "./platform.js";
 export type { PlatformInfo } from "./platform.js";
 export { OperatorClient, IntegrationsClient, WasmClient } from "./operator.js";
 export { AppsClient } from "./apps.js";
-export type { AppConfig, AppAcl, BrowserFeature } from "./apps.js";
+export type {
+  AppConfig,
+  AppAcl,
+  BrowserFeature,
+  OwnershipOfferStatus,
+  OwnershipOfferFiled,
+  OwnershipOffer,
+  ReceivedOwnershipOffer,
+  OwnershipOfferAccepted,
+} from "./apps.js";
 export { RolesClient } from "./roles.js";
 export type { Role, RoleInput } from "./roles.js";
 export { FilesClient } from "./files.js";

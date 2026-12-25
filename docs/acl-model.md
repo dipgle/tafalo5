@@ -37,9 +37,36 @@ L4 is off unless the app opts in. `noaccess` and the scope filter never
 `/app/doc/aggregate`, rollup values and an operator's host query now evaluate the doc row's own
 `readers` / `editors` / `deletable` / `noaccess` arrays, with the same rule writes use (§5). Before that
 build they did **not**: a caller in a row's `noaccess` still read it. Two consequences to design for:
-a row naming **anyone** in `editors` / `readers` / `deletable` is readable **only** by them (plus the app
-owner/Managers and the row's author) — `editors: [bob]` alone hides the row from every other Reader; and
-`noaccess` now hides the row. This is the single most important thing on this page; §5 has the detail.
+a row naming **anyone** in `editors` / `readers` / `deletable` is readable **only** by them (plus, unless
+`noaccess` names them, the doc's author) — `editors: [bob]` alone hides the row from every other Reader,
+**the app owner and Managers included** since the 2026-12-17 build (next banner); and `noaccess` now hides
+the row. This is the single most important thing on this page; §5 has the detail.
+
+🚨 **No role passes a row's own lock — since the 2026-12-17 server build (R3).** The app owner and Managers
+used to bypass a doc row's, a file row's and a resource definition's own `editors` / `readers` / `deletable` /
+`noaccess`. They no longer do: a row whose arrays name somebody binds the owner and Managers exactly as it binds
+an Editor. A row whose arrays are **empty** still inherits the app level, where owner and Managers keep their
+level. Their way in to a locked row is to **name themselves** in its ACL: `/app/doc/acl-set` and
+`/app/file/acl-set` require app-level Manager and do **not** require access to the row; every `/app/doc/acl-set`
+is written to the audit log as `doc.acl_set` (who, which row, the four arrays), regardless of the resource's
+`audit_writes`. A resource definition's lock is reached the same way, through `/app/resource/update` (Manager).
+The **creator of a resource definition** no longer passes its lock either.
+
+🚨 **Only the app owner or a Manager sets a row's ACL when creating it — since the 2026-12-17 server build
+(R4).** `/app/doc/create`, every item of `/app/doc/batch` and `/app/doc/upsert` (both branches) refuse a
+non-empty `editors` / `readers` / `deletable` / `noaccess` from anybody else: HTTP 400,
+`{"result": false, "code": "acl_at_create_manager_only", "field": "<array>"}`. The request is refused, not trimmed — a caller that sent a lock
+must not believe the row is fenced when it is not. Omitted or empty arrays are fine; set the ACL afterwards
+through a Manager — or, for every new row of a table, let a Manager configure the resource's **`row_acl_default`**
+(since 2026-12-17): the server stamps it onto each new row, `$author` standing for the creator
+([api-reference](api-reference.md#row_acl_default--the-acl-every-new-row-of-a-resource-gets-since-2026-12-17)).
+
+🚨 **A row's `author` only records who created it — since the 2026-12-16 server build.** On doc rows and file
+rows alike the author no longer edits, deletes, renames, restores, re-sets the ACL or passes `noaccess` on the
+strength of having created the row: those need `editors` / `deletable` (or app owner/Manager when the row's
+arrays are empty — see R3 above), like anyone else.
+The one thing kept: a doc's author still READS their own row (unless its `noaccess` names them). With
+`deletable` empty, only the app owner and Managers delete. Before that build the author passed all of these.
 
 ⚠ **Not every path runs every layer.** Design with this list in hand:
 
@@ -50,7 +77,7 @@ owner/Managers and the row's author) — `editors: [bob]` alone hides the row fr
 | `/app/share/claim` (anonymous link) | L1–L4 — the token is the grant |
 | `GET /public/:app_tid/:resource_ma/:public_code` (anonymous read by code) | L1–L4 — the resource's `sharing` switch is the only gate; fields declared in `pii_fields` are withheld ([api-reference](api-reference.md#public-read-by-code)) |
 | `/app/f3/*` (encrypted attachments) | L2, L4 |
-| `POST /ingest/:source_tid` (signed sources) | L2, L4, validators and hooks |
+| `POST /ingest/:source_tid` (signed sources) | L2, L4 and validators. Since 2026-12-15 the resource's **hooks do run** here (`ctx.via == "ingest"`) |
 
 The practical rule: per-doc and per-file arrays stop an app Editor on
 `update`, on `upsert` when it updates an existing row, on `del` and on
@@ -72,16 +99,16 @@ paths in the table above skip the layers listed there.
     then tested *before* the level arrays, so **a Manager listed in both
     `managers` and `noaccess` is DENIED** (§4). App-level `noaccess` *can* lock
     out a Manager — that is its job.
-  - **Row-level and resource-level `noaccess`** (on a doc row, or on the
-    resource definition): the app author, **app Managers**, and that row's own
-    `author` all bypass it — those checks run *before* the veto (§5, §6). So a
-    doc's `noaccess` cannot hide it from an app Manager. On a **file** row, the
-    `/app/file/*` endpoints let only the app author and app Managers bypass it —
-    the file's own `author` does not — and when the file is **served** publicly,
-    nobody bypasses it, not even the app author.
-  - Net: don't treat a *row's* `noaccess` as a way to hide data from an admin;
-    equally, don't assume a Manager is unlockoutable — at the app level they
-    are not. Only the app author is.
+  - **Row-level and resource-level `noaccess`** (on a doc row, a file row, or
+    the resource definition): **nobody bypasses it** since the 2026-12-17 build
+    (R3) — not the app author, not app Managers, not the row's or resource's
+    own `author`. Before that build the app author and Managers did (ACL-audit
+    F9, now reversed). An owner or Manager locked out of a row gets back in by
+    rewriting its ACL through `/app/doc/acl-set` / `/app/file/acl-set`, which
+    leaves an audit record for the doc case.
+  - Net: a *row's* `noaccess` does hide data from an admin — but not
+    irrevocably, since the admin may rewrite the row's ACL, on the record. At
+    the app level only the app author is unlockoutable.
 - Per-doc and per-file ACL stack ON TOP of app-level ACL. Empty
   per-row ACL = inherit app-level.
 - The resource-type ACL (L2) and row-level scope (L4) are the two layers
@@ -135,8 +162,8 @@ When the gate does fire, the failure carries `code: "email_not_verified"`.
 |---|---|
 | Read app list / get app / read resources, docs, files | Reader |
 | Create / update doc, upload file | Editor (or per-row override) |
-| The membership plane — `/app/member/{list,search,get}`, `/app/member/remove`; also `/app/scope/get`, `/app/domain/list` | **Designer** |
-| Define resource; **all role work** — `/app/roles/list`, `/app/role/{create,edit,del}`, `/app/member/set-roles`; **binding a custom domain** — `/app/domain/{preview,add,verify}` | **Manager** |
+| Reading the membership plane — `/app/member/{list,search,get}`; also `/app/scope/get`, `/app/domain/list` | **Designer** |
+| Define resource; **all role work** — `/app/roles/list`, `/app/role/{create,edit,del}`, `/app/member/set-roles`; **binding a custom domain** — `/app/domain/{preview,add,verify}`; **every grant** (since 2026-12-17, R2) — `/app/invite-user`, `/app/member/remove`, `/app/scope/set`, `/app/doc/acl-set`, `/app/file/acl-set` | **Manager** |
 | ACL writes — `/app/acl-set`, `/app/acl/*`, `/app/member/set-direct-grants` | **floor, raised by the bucket touched** — see §10 |
 | Delete app, **un**bind a domain (`/app/domain/del`), transfer ownership; **appointing a manager** | Owner |
 
@@ -209,18 +236,13 @@ email from a caller who has one on record. **Do not extend
 that pattern to a route that does take an `app_tid`** — there, session identity
 alone would be a missing gate rather than a scoped one.
 
-**Designer is the working level of the membership plane** — not the rarity
-this section used to describe. It gates every read of who has access
-(`/app/member/{list,search,get}`), the removal path
-(`/app/member/remove` — read §9 before you grant it), `/app/scope/get` and
-`/app/domain/list`; and through the bucket ladder (§10) it is the
-default for **four of the six ACL buckets**: `editors`, `readers`,
-`deletable`, `noaccess`.
-
-⚠ **Retire the old advice "when in doubt assume Manager".** It is now the
-guess most likely to make an integrator hide a control from somebody who is
-entitled to use it — and read the other way (§9), it badly understates what
-a Designer can already do.
+**Designer READS the membership plane; every grant is a Manager's** (since 2026-12-17, R2:
+«Owner appoints Managers, Managers hand out every other grant»). Designer gates every read of who has access
+(`/app/member/{list,search,get}`), `/app/scope/get` and `/app/domain/list`. Writing any of it — inviting,
+removing a member, re-drawing a scope block, granting any ACL bucket at app, doc or file level — takes Manager
+(`managers` itself takes Owner). Before that build a Designer granted `editors` / `readers` / `deletable` /
+`noaccess`, invited, removed members and set scope bindings; a screen that offered those controls to a Designer
+must now hide them — branch on `my_level`.
 
 ---
 
@@ -368,7 +390,7 @@ app-level bypass.** Being in `managers` is not one. Even a Manager listed in
 both `managers` AND `noaccess` is denied, because step 7c runs before the level
 arrays in 7d: the author short-circuits at 7a, everyone else meets the veto
 first. This ordering is **reversed at the row and resource levels** (§5, §6),
-where app Managers and the row's own author *do* bypass the veto — which is why
+where app Managers *do* bypass the veto (a row's own author no longer does) — which is why
 §1 states the two layers separately. If you find a sentence saying app Managers
 bypass `noaccess` without naming a layer, it is wrong at L1; fix it rather than
 reconciling it.
@@ -434,10 +456,10 @@ array.
 | `/app/doc/list` | Yes (Reader), since 2026-11-17 — in the query, so `total` and paging count only rows the caller may read |
 | `/app/doc/get` | Yes (Reader), since 2026-11-17 — a refused row answers `access_denied` |
 | `/app/doc/aggregate`, rollup values on list/get, operator host query (`query`) | Yes (Reader), since 2026-11-17 — rows the caller may not read are not counted |
-| `/app/doc/update` | Yes (Editor). Its body also accepts `editors` / `readers` / `deletable` / `noaccess`, but only from the app owner/Manager or the doc's author — anyone else sending one of them gets `access_denied` and nothing is written (the same rule as `acl-set`) |
-| `/app/doc/upsert` | Yes on the update branch (Editor on the matched row — its `noaccess` and an explicit `editors` list apply, as on `update`). The create branch has no row to check |
+| `/app/doc/update` | Yes (Editor). Its body also accepts `editors` / `readers` / `deletable` / `noaccess`, but only from the app owner/Manager (the doc's author too, until 2026-12-16) — anyone else sending one of them gets `access_denied` and nothing is written (the same rule as `acl-set`) |
+| `/app/doc/upsert` | Yes on the update branch (Editor on the matched row — its `noaccess` and an explicit `editors` list apply, as on `update`). The create branch has no row to check; since 2026-12-17 any ACL array in the body needs the app owner/Manager on both branches (§1, R4) |
 | `/app/doc/del` | Yes (Editor **plus** a `deletable` cross-check) |
-| `/app/doc/acl-set` | Yes (Editor, then owner/manager-or-author) |
+| `/app/doc/acl-set` | **No, since 2026-12-17** — app-level Manager (the owner passes it) plus L4 scope; the row's own arrays are not asked, because this is how an owner/Manager reaches a locked row (§1, R3). Every call is audited as `doc.acl_set`. Before: Editor on the row, then app owner/Manager (the doc's author too, until 2026-12-16) |
 | `/app/share/create` | Yes (Editor on the doc being shared) — plus, since 2026-10-10, L2 (Editor on the resource) and L4 (the row in scope, at PII level Full unless `fields` leaves the PII out) |
 | `/app/file/list`, `get`, `sign-url`, `del`, `rename`, `restore` | Yes |
 | `/app/file/upload`, `/app/file/save` onto an existing path | Yes, since 2026-10-10 — Editor on the existing file row's own arrays, then scope (until then: app Editor + scope only) |
@@ -447,32 +469,37 @@ array.
 Read paths run L1 + L2 + L3 + L4. **Until the 2026-11-17 server build they skipped L3**, so a user in a
 doc's `noaccess` could still read it; an app that relied on that (e.g. `editors` set only to limit who
 edits) now hides those rows from everyone not named. Changing a doc's ACL arrays takes the app
-owner/Manager or the doc's author, on `/app/doc/acl-set` and on `/app/doc/update` alike.
+owner/Manager, on `/app/doc/acl-set` and on `/app/doc/update` alike (the doc's author too, until 2026-12-16).
 
-**Deleting a file** (`/app/file/del`, and `rename` / `restore`, which use the same gate) takes the app
-owner/Manager, a `deletable` member, or — since the 2026-11-17 server build — **the file's author**, as a
-doc's author may delete their doc. An upload carries no ACL arrays, so before that build an Editor could
-not remove a file they had just uploaded (e.g. after the `/app/doc/create` it was for was refused). The
-file row's `noaccess` still vetoes its author; a recursive folder delete still checks every child.
+**Deleting a file** (`/app/file/del`, and `rename` / `restore`, which use the same gate) takes a `deletable`
+member; with `deletable` empty, the app owner/Manager (a non-empty `deletable` binds them too since 2026-12-17)
+— NOT the file's author (2026-12-16; from 2026-11-17 the author passed).
+An upload carries no ACL arrays, so an Editor cannot remove a file they just uploaded (e.g. after the
+`/app/doc/create` it was for was refused) unless the app puts them in `deletable` or a Manager cleans up.
+The file row's `noaccess` vetoes; a recursive folder delete still checks every child.
 
 ### Decision order for per-doc / per-file (on the paths that do run it):
 
 ```
 1. Caller must pass app-level Reader check (gates probing).
-2. If caller == row.author OR caller is app owner/manager → PASS.
-3. If row.noaccess matches caller.perms → DENY (hard veto).
+2. (removed 2026-12-17, R3) — the app owner/Managers used to PASS here.
+3. If row.noaccess matches caller.perms → DENY (hard veto) — everyone:
+   the row's author (since 2026-12-16), the app owner/Managers (since 2026-12-17).
+3b. DOC rows, Reader only: if caller == row.author → PASS (a creator sees
+   what they created). The author gets nothing at Editor or for delete.
 4. If row has ANY non-empty explicit editors/readers/deletable array:
    - Reader: row.editors OR row.readers OR row.deletable
    - Editor: row.editors
    - Manager/Designer/Owner at row level → DENY (not meaningful here)
 5. If row has NO explicit ACL → inherit: Reader passes (already proven
-   at step 1); other levels re-run the app-level decision.
+   at step 1); other levels re-run the app-level decision — where the app
+   owner/Managers keep their level. Delete with `deletable` empty: app
+   owner/Managers only.
 ```
 
-⚠ **On a FILE row step 2 is the app owner/manager only** — the file's `author` is vetoed by `noaccess` like anyone
-else (§1), on every `/app/file/*` path including overwrite (`upload` / `save` onto an existing path, fixed 2026-11-17:
-it used to let the author through first). `noaccess` on a file is for a secret file locked to everyone but managers;
-an author who must still read it goes into `readers`.
+⚠ **No role skips steps 3–4** (since 2026-12-17, R3): the app owner and Managers meet `noaccess` and an explicit
+array like anyone else; a row's `author` has since 2026-11-17 (files) / 2026-12-16 (docs). A Manager who must
+reach a locked row names themselves in it through `/app/doc/acl-set` / `/app/file/acl-set` — on the record.
 
 #### File rows — the three gates, and worked cases (2026-11-17)
 
@@ -480,48 +507,52 @@ After the app-level gate (Reader to see, Editor to write or delete), a FILE row 
 
 | Action | 1 · app owner / Manager | 2 · row `noaccess` matches | 3 · file `author` | 4 · row ACL all empty | 5 · otherwise |
 |---|---|---|---|---|---|
-| see (`list`, `get`, `sign-url`) | pass | refused | *no special rule* | pass (inherits) | in `managers` / `editors` / `readers` / `deletable` |
-| overwrite (`upload` / `save` onto the path) | pass | refused | pass | pass (any app Editor) | in `managers` / `editors` |
-| delete · rename · restore (`del`, `rename`, `restore`) | pass | refused | pass | refused | in `deletable` |
+| see (`list`, `get`, `sign-url`) | *no special rule* (since 2026-12-17) | refused | *no special rule* | pass (inherits) | in `managers` / `editors` / `readers` / `deletable` |
+| overwrite (`upload` / `save` onto the path) | *no special rule* (since 2026-12-17) | refused | *no special rule* (since 2026-12-16) | pass (any app Editor) | in `managers` / `editors` |
+| delete · rename · restore (`del`, `rename`, `restore`) | pass only when `deletable` is empty | refused | *no special rule* (since 2026-12-16) | owner / Manager only | in `deletable` |
 
 Set the arrays with `POST /app/file/acl-set {app_tid, path, managers?, editors?, readers?, deletable?, noaccess?}`.
 Tokens: a user tid (`u-…`), a role (`[r-…]`) or a group (`g-…`) — `G_author` is NOT matched on a file row (it is
 not among a caller's app tokens), so it cannot stand for «everyone» here. In every
 case below `u-nv` uploaded the file (its author), `[r-nv]` is the staff role, `u-ql` an app Manager.
 
-1. **Just uploaded, nothing set** (`{}`) — every app Reader sees it; `u-nv` and every app Editor may overwrite;
-   `u-nv`, the owner and `u-ql` may delete. This is a form's photo before anyone decides about it.
-2. **Only staff see it** — `{"readers": ["[r-nv]"]}`. Callers outside `[r-nv]` no longer see it (the owner / `u-ql`
-   still do). Overwrite now needs `managers` / `editors` (empty here) ⇒ only `u-nv` (author) and the owner / `u-ql`.
-   ⚠ The author has no SEE rule: if `u-nv` is not in `[r-nv]`, add `"u-nv"` to `readers`, or they stop seeing
-   their own file while still being able to delete it.
+1. **Just uploaded, nothing set** (`{}`) — every app Reader sees it; every app Editor (`u-nv` among them) may
+   overwrite; only the owner and `u-ql` may delete. This is a form's photo before anyone decides about it.
+2. **Only staff see it** — `{"readers": ["[r-nv]"]}`. Callers outside `[r-nv]` no longer see it — the owner and
+   `u-ql` included, since 2026-12-17. Overwrite now needs `managers` / `editors` (empty here) ⇒ nobody, until a
+   Manager adds a name with `acl-set`. Delete: `deletable` is empty ⇒ the owner / `u-ql`.
+   ⚠ The author has no SEE rule on a file: if `u-nv` is not in `[r-nv]`, add `"u-nv"` to `readers`, or they stop
+   seeing their own file.
 3. **Someone else may delete it** — `{"deletable": ["u-ke-toan"]}`: `u-ke-toan` deletes; seeing follows rule 5
    (`deletable` also sees).
-4. **Someone else may replace it** — `{"editors": ["u-ky-thuat"]}`: `u-ky-thuat` and the author overwrite; app
+4. **Someone else may replace it** — `{"editors": ["u-ky-thuat"]}`: `u-ky-thuat` overwrites (the author only if
+   listed too); app
    Editors not listed no longer do; `u-ky-thuat` does NOT delete (needs `deletable`). Any non-empty array also
    narrows SEEING to the people listed (rule 5) — add `readers` for everyone else who must still see it.
-5. **Secret file, managers only** — `{"managers": ["u-ql"], "noaccess": ["u-nv"]}`: the non-empty `managers`
-   hides it from everyone not listed (rule 5), and `noaccess` shuts out its author too (step 2) — only the app owner
-   and Managers see, replace or delete it. Do not use `noaccess` to «protect» an ordinary file: it removes seeing too.
-6. **Managers and the author only** — `{"readers": ["u-nv"]}` (no `noaccess`): others do not see it; `u-nv` sees
-   (in `readers`), overwrites and deletes (author).
+5. **Secret file, named managers only** — `{"managers": ["u-ql"], "noaccess": ["u-nv"]}`: the non-empty
+   `managers` hides it from everyone not listed (rule 5), and `noaccess` shuts out its author too (step 2) — only
+   `u-ql` sees and replaces it (other app Managers and the owner do not, since 2026-12-17); with `deletable` empty
+   the owner and app Managers delete it. Do not use `noaccess` to «protect» an ordinary file: it removes seeing too.
+6. **The author only** — `{"readers": ["u-nv"]}` (no `noaccess`): others — app Managers included, since
+   2026-12-17 — do not see it; `u-nv` sees
+   (in `readers`) but neither overwrites nor deletes — add `"u-nv"` to `editors` / `deletable` for that.
 7. **A photo the author must see but no longer delete or replace** (e.g. after the reading it belongs to was
-   verified) — NOT expressible with a file row's ACL: the author passes delete and overwrite at step 3, and the
-   only thing before step 3 is `noaccess`, which also removes seeing (case 5). Decide which matters more for the
-   app — the author seeing it, or the author being unable to remove it — and use case 6 or case 5.
+   verified) — `{"readers": ["u-nv"]}`, case 6. (Before 2026-12-16 this was not expressible: the author passed
+   delete and overwrite.)
 
-Docs (rows) differ at step 2/3: on a DOC row the author passes **before** `noaccess` (next note).
+Docs (rows) differ in one place: a DOC row's author still SEES it (step 3b) — after the `noaccess` veto.
 
-⚠ **Steps 2 and 3 are in that order deliberately.** The row author and the
-app owner/manager bypass `noaccess` — you cannot use a doc's `noaccess`
-array to hide it from an app Manager or from the person who wrote it. This
-is the same unrescindable-recovery principle as the app-level owner bypass.
+⚠ **There is no row-level bypass any more (2026-12-17, R3 — reverses ACL-audit F9).** A row's `noaccess` does
+hide it from the app owner and Managers. Recovery is not lost, it moved: the owner/a Manager rewrites the row's
+ACL with `/app/doc/acl-set` (no row access needed, always audited) or `/app/file/acl-set`. The row's author has
+no part in either (2026-12-16).
 
 **Key insight:** **empty per-row ACL means inherit**, not "deny." A doc
 with all four arrays empty is visible to anyone with app-level Reader.
 
 **Per-row ACL can GRANT additional write access.** A doc with `editors:
 [u_bob]` makes Bob an editor even if Bob is only an app-level Reader.
+Since 2026-12-17 only the app owner/a Manager writes those arrays — at create time too (§1, R4).
 This is the row-scoping mechanism for fine-grained delegation.
 
 **Per-row `noaccess` restricts reads and writes** (reads since 2026-11-17). A doc with
@@ -529,8 +560,8 @@ This is the row-scoping mechanism for fine-grained delegation.
 from `/app/doc/upsert` overwriting the row when `match_on` finds it, and
 hides it from her `list` / `get` / `aggregate`.
 
-**An explicit array also limits who READS.** A doc with only `editors: [u_bob]` is read by Bob, the
-author and the app owner/Managers — not by other app Readers. To let everyone read and only Bob edit,
+**An explicit array also limits who READS.** A doc with only `editors: [u_bob]` is read by Bob and the
+author — not by other app Readers, nor (since 2026-12-17) by the app owner/Managers. To let everyone read and only Bob edit,
 leave the row's arrays empty and grant Bob at L1/L2 instead, or list the readers in `readers`.
 
 **Email gate at row level.** The row-level check has its own email gate for
@@ -566,8 +597,9 @@ authors      ← stored + returned, NOT used by the doc gate*
 `managers` / `designers` / `authors` arrays are stored
 and echoed back by `/app/resource/get`, but at Manager/Designer level
 the gate returns deny — so they do not currently grant doc access on
-their own. Rely on `editors` / `readers` / `deletable` (plus the
-owner/manager bypass below) to fence a resource. Don't design around
+their own. Rely on `editors` / `readers` / `deletable` to fence a resource —
+since 2026-12-17 they bind the app owner, Managers and the resource's creator
+too (no bypass, step 2 below). Don't design around
 the resource's `managers` as a doc gate; it isn't wired as one today.
 
 ### How it's enforced
@@ -607,7 +639,10 @@ Decision inside the resource ACL check:
 
 ```
 1. If the resource doesn't exist → NotFound (not a deny).
-2. If caller == resource.author OR caller is app owner/manager → PASS.
+2. (removed 2026-12-17, R3 + R4) — the resource's `author` and the app
+   owner/Managers used to PASS here. They now meet steps 3–5 like anyone;
+   to reach a locked resource a Manager names themselves in its ACL with
+   `/app/resource/update`.
 3. If resource.noaccess matches caller.perms → DENY.
 4. If resource has NO explicit editors/readers/deletable → PASS
    (empty = permissive; inherit the app-level + per-row decision).
@@ -808,15 +843,17 @@ Protections built into tfl5 endpoints:
   all: the request is refused at the gate, before the lock-out guard below
   is even consulted.
 - ⛔ **`/app/member/remove` is the exception, and it is a wide one.** It
-  gates at **Designer**, and it strips the target from **all seven** app
-  ACL arrays — `managers`, `designers`, `developers`, `editors`,
-  `readers`, `deletable`, `noaccess` — plus every role's members list in
-  the app, in one call, with **no** lock-out guard applied. Its only
-  protection is an author check.
-- **Read that as: Designer can evict any manager.** A Designer can demote
-  any Manager who is not the app's author in a single call — and the same
-  call also clears that person's `noaccess` veto and every role membership
-  they hold in the app. Grant Designer accordingly (§2).
+  strips the target from **all seven** app ACL arrays — `managers`,
+  `designers`, `developers`, `editors`, `readers`, `deletable`, `noaccess`
+  — plus every role's members list in the app, in one call, with **no**
+  lock-out guard applied. Its floor is **Manager** (since 2026-12-17, R2;
+  Designer before), raised by the target's highest standing — held
+  directly or through a role — on the §10 ladder: removing someone in
+  `managers` costs **Owner** (since 2026-09-27, WP-11).
+- **Read that as: a Manager can evict anyone below Manager** in a single
+  call — and the same call also clears that person's `noaccess` veto and
+  every role membership they hold in the app. Evicting a Manager is the
+  author's.
 - Asking to remove the **author** answers **409** with
   `code: "owner_protected"` — "Cannot remove the app author. Transfer
   ownership first." Both spellings of the author's tid are checked, so
@@ -845,10 +882,11 @@ place. The guard stays as a second check behind the per-route gates.
 
 ⚠ **`/app/member/*` guards differently.** `set-direct-grants` prices the
 level it demands by the array being touched — the same ladder as §10, so
-`managers` requires Owner, `designers` / `developers` require Manager, and
-everything else (including `noaccess`) requires Designer. It does **not**
-run the self-lockout guard, so a Designer can put a Manager — or
-themselves — into `noaccess` through it. Prefer `/app/acl/*` for ACL
+`managers` requires Owner and every other array (including `noaccess`)
+requires Manager (since 2026-12-17; `editors` / `readers` / `deletable` /
+`noaccess` were Designer before). It does **not** run the self-lockout
+guard, so a Manager can put another Manager — or themselves — into
+`noaccess` through it. Prefer `/app/acl/*` for ACL
 editing when you want the guard.
 
 ---
@@ -876,9 +914,8 @@ arrays asks one shared ladder, and the requirement is
 | Bucket touched | Level the ladder prices it at |
 |---|---|
 | `managers` | **Owner** — i.e. the app author and nobody else |
-| `designers`, `developers`\* | **Manager** |
-| `editors`, `readers`, `deletable`, `noaccess` | **Designer** |
-| *(no bucket touched)* | Designer, the same fallback as a single bucket |
+| `designers`, `developers`\*, `editors`, `readers`, `deletable`, `noaccess` | **Manager** (since 2026-12-17, R2 «Owner appoints Managers, Managers hand out every other grant»; the last four were Designer before) |
+| *(no bucket touched)* | Manager, the same fallback as a single bucket |
 
 Touching a high-privilege array is itself a high-privilege act, so the
 requirement follows the **bucket**, not the endpoint — in either direction,
@@ -947,7 +984,7 @@ actually changed.
 
 There is also a people-centric surface — `/app/member/{list,get,set-roles,
 set-direct-grants,remove}` — for rendering "who has access to this app".
-Read the caution in §9 before granting Designer.
+Read the caution in §9 before granting Manager — `remove` is Manager since 2026-12-17.
 
 ### Per-doc
 ```
@@ -958,7 +995,7 @@ POST /app/doc/acl-set
 ```
 
 Requires Editor on the doc, and then the caller must be app owner/manager
-**or** the doc's author. Omit-to-preserve. A scope check on the current row
+(the doc's author too, until 2026-12-16). Omit-to-preserve. A scope check on the current row
 applies, so a narrowly-scoped Manager can't rewrite ACL on rows outside
 their lane.
 
@@ -1049,8 +1086,8 @@ using only existing primitives — no platform changes required.
 > ⚠ **Read §5 first.** Since 2026-11-17 the per-row arrays below govern
 > **reads as well as writes**: `/app/doc/list` and `/app/doc/get` return a
 > row that names anyone in `editors` / `readers` / `deletable` only to a
-> caller matching one of them (plus the doc's author and the app
-> owner/Managers), and `noaccess` hides it. A row whose arrays are all
+> caller matching one of them (plus the app owner/Managers and, unless
+> `noaccess` names them, the doc's author), and `noaccess` hides it. A row whose arrays are all
 > empty is readable by every app Reader. Per-row arrays are kept on every
 > row, though, so for a boundary that follows a whole resource type or a
 > field every row already carries, the coarser layers are easier to keep
@@ -1176,7 +1213,8 @@ health officer today."
    Since 2026-11-17 a row's own arrays fence `list` and `get` (§5), but a
    row whose `editors` / `readers` / `deletable` are all empty is readable
    by anyone with app-level Reader who clears the resource ACL and scope,
-   and the doc's author and the app owner/Managers always read it. Fence
+   and the app owner/Managers always read it (the doc's author too, unless
+   `noaccess` names them). Fence
    whole cohorts with the resource ACL (§6) or scope (§7).
 
 6. **Don't try to lock out the owner.** It won't work + you'll trip
@@ -1250,7 +1288,7 @@ on it.** Four gaps are real and none of them announce themselves:
   written (`member.remove`, `member.set_roles`, `member.set_direct_grants`), but
   the tenant feed matches rows by app tid or
   by joining a child resource — and a `user` row is neither. **So the one route
-  that can strip a Manager out of every ACL array at Designer level (§9) does
+  that can strip a member out of every ACL array in one call (§9) does
   not appear in the app owner's own audit feed.** Plan for that: if you need
   membership changes in a tenant-readable trail, mirror them into a doc of your
   own.
@@ -1324,7 +1362,7 @@ reach the same endpoints, and you should know they exist:
 | Principal | How it authenticates | Effect on the four layers |
 |---|---|---|
 | **Service token** | `Authorization: Bearer st_…`, revocable, optional TTL | Full ACL evaluation **as its bound user** — the token is that user, so its user's ACL is the *ceiling*. A `scopes` list narrows it **below** that ceiling: scopes **are enforced** before the request reaches the handler (with the exceptions listed below), and a token used off-scope is refused **403 `token_scope_denied`**. See the scope gate below. |
-| **Signed source** (`/ingest/:source_tid`) | HMAC-SHA256 over `timestamp . body` with a replay window | The signature establishes identity; the write then runs as an auto-provisioned service principal through the app-level Editor check **only** — the resource ACL (L2), scope (L4), field validators and hooks are not evaluated on `/ingest`. |
+| **Signed source** (`/ingest/:source_tid`) | HMAC-SHA256 over `timestamp . body` with a replay window | The signature establishes identity; the write then runs as an auto-provisioned service principal through the app-level Editor check **only** — the resource ACL (L2), scope (L4) and field validators are not evaluated on `/ingest`. The resource's hooks **are** (since 2026-12-15): `before_create` can refuse the push, and the hook sees the principal as `ctx.user` and `ctx.via == "ingest"`. |
 
 ### Service-token scopes — a path-prefix gate
 

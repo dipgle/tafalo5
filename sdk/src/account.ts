@@ -187,6 +187,9 @@ export class AccountClient {
    * Change the authenticated user's password. Requires the current password.
    * Logs out all other sessions; the calling session gets a refreshed cookie.
    * Throws for Google-only accounts (no `'password'` in `auth_methods`).
+   * Wrong current passwords count on the SAME per-account lockout as sign-in:
+   * once it closes, the refusal carries `code: 'login_locked'` and
+   * `retry_after` (seconds) — even for the right password.
    */
   changePassword(input: ChangePasswordInput): Promise<void> {
     return this.http.post<void>("/user/change-password", input);
@@ -211,9 +214,23 @@ export class AccountClient {
    * Rename the account's login username. ACL membership is keyed on the stable
    * user id, so permissions are preserved. Other sessions are signed out
    * (their cookies carried the old name); this session's cookie is re-minted.
+   *
+   * The rename is an irreversible door and takes fresh authentication
+   * (proof you are present now). With no proof the server answers
+   * `code: "password_required"`; pass `password`. When the account also has
+   * 2FA on, a second refusal is `code: "totp_required"` — pass `code` (a TOTP
+   * or backup code) alongside the password. An account with neither factor
+   * answers `code: "reauth_unavailable"`.
    */
-  changeUsername(newUsername: string): Promise<{ result: boolean; username?: string; msg?: string }> {
-    return this.http.post("/user/username/change", { new_username: newUsername });
+  changeUsername(
+    newUsername: string,
+    proof: { password?: string; code?: string } = {},
+  ): Promise<{ result: boolean; username?: string; msg?: string }> {
+    return this.http.post("/user/username/change", {
+      new_username: newUsername,
+      ...(proof.password ? { password: proof.password } : {}),
+      ...(proof.code ? { code: proof.code } : {}),
+    });
   }
 
   /**

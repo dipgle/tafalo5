@@ -14,17 +14,17 @@ export class ScopeClient {
     return this.http.post<ScopeGetResult>("/app/scope/get", {});
   }
 
-  /** Replace the whole field map (Designer). `{}` clears it and turns scope off. */
+  /** Replace the whole field map (Designer+). `{}` clears it and turns scope off. */
   setFieldMap(fieldMap: ScopeFieldMap): Promise<ScopeSetResult> {
     return this.http.post<ScopeSetResult>("/app/scope/set", { field_map: fieldMap });
   }
 
-  /** Replace every user's bindings at once (Designer). */
+  /** Replace every user's bindings at once (Manager+ — a grant, not design). */
   setBindings(bindings: Record<string, ScopeBinding[]>): Promise<ScopeSetResult> {
     return this.http.post<ScopeSetResult>("/app/scope/set", { bindings });
   }
 
-  /** Change some users' bindings: an array sets them, `null` clears them (Designer). */
+  /** Change some users' bindings: an array sets them, `null` clears them (Manager+). */
   patchBindings(patch: Record<string, ScopeBinding[] | null>): Promise<ScopeSetResult> {
     return this.http.post<ScopeSetResult>("/app/scope/set", { bindings_patch: patch });
   }

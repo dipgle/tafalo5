@@ -15,6 +15,14 @@
 
 ### Added
 
+- The rest of the ownership-offer flow on `tfl5.apps`:
+  `ownershipOffer(appTid)`, `cancelOwnershipOffer(appTid)`,
+  `receivedOwnershipOffers()`, `acceptOwnershipOffer(offerTid)`,
+  `declineOwnershipOffer(offerTid)`. `transferOwnership()` only files an
+  offer; until now an SDK client could not accept one. It now resolves to the
+  filed offer (`OwnershipOfferFiled`), or `null` when you named yourself —
+  it used to resolve to `undefined`.
+
 - `resources.constraints()` rows carry `platform: true` for the built-in
   statistics resources that every app has; they are never flagged `no_acl`
   (an empty ACL on them means only the app owner and Managers can read them).
@@ -44,6 +52,29 @@ says so:
   platform and keeps its minimal shape.
 
 ### Changed
+
+- Server (2026-12-17): writes refuse a key they do not set, with 400 + `field` naming it, and nothing is saved. Before,
+  the key was dropped and the call answered `result: true`. This covers `resources.create` and a resource client's `putSchema`
+  (`resource_update_unknown_field`), `apps.setAcl`, `access.aclBulkImport`, a resource client's `setAcl` and
+  `files.aclSet` (`acl_set_unknown_field`), plus `roles.create`/`edit` and the scope setters (`unknown_field`).
+  `files.aclSet` replaces all five arrays, so a misspelt key used to CLEAR the one you meant to set.
+- Server (2026-12-18): the row writes join it — a resource client's `create`, `createBatch` (top level and each
+  item), `upsert` and `update` answer 400 `unknown_field` naming the key. A misspelt `noacess` at create used to save
+  an unfenced row. `update` still accepts a `resource_ma` next to `tid`.
+- Server (2026-12-18): `list` / `listPage` too — an option the server does not know (`wher`, `deleted`, …) is refused
+  with 400 `unknown_field` naming it. Before, it was dropped and the call returned the UNFILTERED rows. The SDK spreads
+  `opts` into the body as-is, so only keys in `ListOptions` reach the server cleanly.
+- Server (2026-12-18): the other list doors refuse unknown keys too, with 400 `unknown_field`:
+  - members, roles, ACL, files (`list` / `site-list` / `trash-list`), releases, bundles, domains, domain whitelist,
+    durable mail grants, app audit and channels;
+  - the org/messaging and admin lists.
+
+  `audit.list(filter)` sends `filter` as-is, so a key that is not in `AuditListInput` is now refused. `resources.list`
+  is unchanged.
+- `AppAcl` no longer has an index signature: a misspelt bucket is now a type error instead of a key the server refuses.
+- JS hooks (server, 2026-12-17): `hook_busy` (400) means no server worker was free within 2 000 ms. The hook never
+  ran and nothing was written, so a retry is safe. `hook_timeout` still means the hook's own code ran over 100 ms,
+  now counted from the first line of hook code.
 
 - `billing.invoices.email()`: a new failure outcome, `owner_email_unreadable` —
   the app owner has an email address on file and the server could not

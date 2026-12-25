@@ -155,6 +155,44 @@ Other primitives you'll meet less often:
 | **site** | Content-addressed draft + published-snapshot store for your app's site content (`/app/site/*`) | Publishing/updating your live site with full file history and one-click rollback — what the code editor writes through. |
 | **f3 attachments** | Encrypted files bound to one doc's ACL and encryption key (`/app/f3/*`) | A per-record attachment (e.g. a signed PDF on a `health_event` row) that should inherit that row's readers/editors — distinct from `files`, which is app-wide, not doc-scoped. |
 
+### 3.1 Design for change — what differs between pages, roles or customers is DATA, not a question
+
+While analysing or drawing an app you will want to ask the owner things like «does this page show the Edit button?»,
+«who may see salaries?», «how many photos per report?», «is the meter-change form required?». Almost every such question
+already has a place in tfl5. Build that place, set the default to **what the app does today** (or the safest behaviour),
+and keep going. The owner can change it later without a new release.
+
+| The question you were about to ask | What it really is | Where it lives on tfl5 | Default |
+|---|---|---|---|
+| «Who may see / edit / delete X?» | permission | roles + the resource's ACL arrays ([§5.3](#53-acl-arrays-on-a-resource)) or a row's own ACL ([recipes 9 · 11](recipes.md)) — the server refuses what the ACL denies, so the UI is never the gate | least access |
+| «How many / how big / how long?» (limits, thresholds) | a setting | a `settings` resource your app defines (one doc per key) that an admin screen of YOUR app edits; the FE reads it and falls back to the default | today's number |
+| «Is step / field X required? Which steps does the flow have?» | a setting | same `settings` resource (`required` flags, step lists) — read by the FE, enforced by a hook where it matters ([§5.2](#52-hooks-array--declarative)) | today's flow |
+| «Does page P show section / button B?» | a setting or the page's own config | a key in `settings`, or a config file in your bundle per page | as today |
+| «What does the label say? In English?» | words | a language file per locale in your bundle | today's words |
+
+A `settings` resource needs only two indexable fields (level 0 so the FE can filter on the key):
+
+```json
+[
+  { "field": "key",   "name": "Key",   "level": 0 },
+  { "field": "value", "name": "Value", "level": 0 }
+]
+```
+
+The FE reads one key with [`/app/doc/list`](api-reference.md#post-appdoclist) and keeps its default when no row exists:
+
+```json
+{ "app_tid": "a-xxx", "resource_ma": "settings", "where": { "key": "photo/max_edge" }, "limit": 1 }
+```
+
+No row ⇒ use the built-in default (say 1600 px). Give `settings` a wide `readers` list and a narrow `editors` list
+(an admin role), and log who changed what if the value matters (money, legal steps).
+
+**Questions that ARE for the owner** — only what the platform and your code cannot know: business numbers (prices,
+formulas), legal or privacy promises («we never send the national ID out»), assets (original templates, messaging
+accounts), and priorities. Before you write «needs owner decision» in an analysis, ask: *can a setting, an ACL or a page
+config declare this?* If yes, build it with a default instead of asking.
+
 ---
 
 ## 4. App lifecycle (the 6 steps)
@@ -549,15 +587,19 @@ Be honest with yourself about these before you design:
 - **Per-resource JavaScript hooks** — **SHIPPED**, and a second
   sandboxed code lane alongside WASM. Code lives in the resource's own
   `before_create_code` / `after_create_code` / `before_update_code` /
-  `after_update_code` fields and runs bounded to **100 ms** wall time and
-  a **16 MiB** heap. A *before* hook may rewrite the
-  payload or reject the write — the refusal arrives as the static
-  `code: "hook_reject"` with your own tag folded into `msg` as
-  `[<tag>] …`, so branch on the code and display the tag. An *after* hook
-  is fire-and-forget: its errors are logged and never fail the response,
-  and its mutations are deliberately not persisted. ⚠ Only those four
-  events are wired — a before-hook on any other event (e.g. `before_del`)
-  is silently inert.
+  `after_update_code` / `before_del_code` fields and runs bounded to
+  **100 ms** wall time and a **16 MiB** heap. A *before* hook may rewrite
+  the payload (create / update) or reject the write — the refusal arrives
+  as the static `code: "hook_reject"` with your own tag folded into `msg`
+  as `[<tag>] …`, so branch on the code and display the tag.
+  `before_del_code` (since 2026-12-15) only decides: the row is `ctx.doc`,
+  `ctx.reject(...)` keeps it. An *after* hook is fire-and-forget: its
+  errors are logged and never fail the response, and its mutations are
+  deliberately not persisted. ⚠ Since 2026-12-15 the hooks run on **every**
+  write path — the `/app/doc/*` routes, an operator's `host_mutate` and the
+  signed `/ingest` — and `ctx.via` (`"http"` / `"operator"` / `"ingest"`)
+  says which one is asking. A rule that must not hold for, say, a lab
+  system pushing results checks `ctx.via` itself.
 - **Marketplace / app catalog** — not built.
 - **General analytic queries** — `/app/doc/aggregate` gives counts,
   sums, averages and min/max over one resource, optionally grouped by

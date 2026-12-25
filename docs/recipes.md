@@ -589,13 +589,16 @@ still required to see the doc exists.
 **Inheritance rules:**
 - **Empty arrays = inherit.** All four empty → app-level decides.
 - **Non-empty = override.** `editors: ["u_teacher_ann"]` means only her
-  + doc author + app owner/manager can edit, even an app-level
-  Editor not in the array is denied.
-- **`noaccess` is a veto** for everyone except the doc's author and the
-  app owner/Managers (lockout protection) — on reads as well as writes.
+  + app owner/manager can edit, even an app-level Editor not in the
+  array is denied — and so is the doc's author (since 2026-12-16 the
+  author only records who created the row; they still read it).
+- **`noaccess` is a veto** for everyone except the app owner/Managers
+  (lockout protection) — on reads as well as writes, the doc's author
+  included (since 2026-12-16).
 
 **Gotchas:**
-- Only doc author OR app Manager can call `/app/doc/acl-set`.
+- Only the app owner or a Manager can call `/app/doc/acl-set` (the doc's
+  author too, until 2026-12-16).
 - The ACL belongs to each individual doc — to apply to N docs, call N times
   (no batch ACL endpoint today).
 - Prefer role tokens `[r_xxx]` over individual `user_tid`s when

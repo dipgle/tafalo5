@@ -20,6 +20,58 @@ export type BrowserFeature =
   | "gyroscope"
   | "accelerometer";
 
+/** State of an ownership offer, judged against the clock. */
+export type OwnershipOfferStatus = "pending" | "accepted" | "declined" | "cancelled" | "expired" | "void";
+
+/** What `transferOwnership` returns: the offer just filed. */
+export interface OwnershipOfferFiled {
+  offer_tid: string;
+  app_tid: string;
+  status: "pending";
+  from: string;
+  to: string;
+  to_username: string;
+  kept_old_as_manager: boolean;
+  /** Epoch ms. */
+  expires_at: number;
+}
+
+/** The app's latest offer, as its owner sees it. */
+export interface OwnershipOffer {
+  offer_tid: string;
+  status: OwnershipOfferStatus;
+  to: string;
+  to_username: string | null;
+  keep_old_as_manager: boolean;
+  reason: string | null;
+  created_at: number;
+  expires_at: number;
+  decided_at: number | null;
+}
+
+/** An open offer made to the signed-in user. */
+export interface ReceivedOwnershipOffer {
+  offer_tid: string;
+  app_tid: string;
+  app_name: string;
+  from: string;
+  from_username: string | null;
+  keep_old_as_manager: boolean;
+  reason: string | null;
+  created_at: number;
+  expires_at: number;
+}
+
+/** What `acceptOwnershipOffer` returns. */
+export interface OwnershipOfferAccepted {
+  offer_tid: string;
+  status: "accepted";
+  app_tid: string;
+  from: string;
+  to: string;
+  kept_old_as_manager: boolean;
+}
+
 export interface AppConfig {
   tid: string;
   name?: string;
@@ -32,6 +84,15 @@ export interface AppConfig {
   single_page?: string | null;
   /** Path served on 404, or null. */
   error_page?: string | null;
+  /**
+   * Declared data region code, or null when not declared. A preference
+   * recorded for contracts/filings — NOT a storage guarantee. Read-only:
+   * set by a platform operator, never by `update()`.
+   */
+  region?: string | null;
+  /** Resolved Vietnamese / English label for `region`, or null. */
+  region_label_vi?: string | null;
+  region_label_en?: string | null;
   /** Browser features this app's own pages may use (`feature=(self)` in Permissions-Policy); empty = all off. */
   browser_features?: BrowserFeature[];
   domains_quota?: { max: number; used: number };
@@ -68,7 +129,6 @@ export interface AppAcl {
   readers?: string[];
   deletable?: string[];
   noaccess?: string[];
-  [k: string]: string[] | undefined;
 }
 
 export class AppsClient {
@@ -126,20 +186,75 @@ export class AppsClient {
    * owner can withdraw it before then (`/app/transfer-ownership/cancel`).
    * One open offer per app (409 `offer_pending`). On acceptance the previous
    * owner loses access unless `keepOldAsManager: true` was passed, which
-   * keeps them as a Manager.
+   * keeps them as a Manager. Resolves to the filed offer, or `null` when
+   * you named yourself (already the owner — nothing filed).
+   *
+   * Filing the offer takes fresh authentication (proof you are present
+   * now). With no proof the server answers
+   * `code: "password_required"`; pass `password`. When the account also has
+   * 2FA on, the next refusal is `code: "totp_required"` — pass `code` (a TOTP
+   * or backup code) alongside the password.
    */
   transferOwnership(
     appTid: string,
     newOwnerTid: string,
-    opts: { keepOldAsManager?: boolean; reason?: string } = {},
-  ): Promise<void> {
+    opts: {
+      keepOldAsManager?: boolean;
+      reason?: string;
+      password?: string;
+      code?: string;
+    } = {},
+  ): Promise<OwnershipOfferFiled | null> {
     return this.http
-      .post("/app/transfer-ownership", {
+      .post<OwnershipOfferFiled | undefined>("/app/transfer-ownership", {
         app_tid: appTid,
         new_owner_tid: newOwnerTid,
         ...(opts.keepOldAsManager ? { keep_old_as_manager: true } : {}),
         ...(opts.reason !== undefined ? { reason: opts.reason } : {}),
+        ...(opts.password ? { password: opts.password } : {}),
+        ...(opts.code ? { code: opts.code } : {}),
       })
+      .then((d) => d ?? null);
+  }
+
+  /**
+   * The app's latest ownership offer (Owner), or `null` if there has never
+   * been one. A pending offer past `expires_at` reads `expired`.
+   */
+  ownershipOffer(appTid: string): Promise<OwnershipOffer | null> {
+    return this.http.post<OwnershipOffer | null>("/app/transfer-ownership/pending", { app_tid: appTid });
+  }
+
+  /** Withdraw the app's open ownership offer (Owner). None open → 409 `no_pending_offer`. */
+  cancelOwnershipOffer(appTid: string): Promise<void> {
+    return this.http
+      .post("/app/transfer-ownership/cancel", { app_tid: appTid })
+      .then(() => undefined);
+  }
+
+  /**
+   * Open ownership offers made to the signed-in user. Offers that expired,
+   * whose app was deleted, or that the offerer can no longer give are left out.
+   */
+  receivedOwnershipOffers(): Promise<ReceivedOwnershipOffer[]> {
+    return this.http.post<ReceivedOwnershipOffer[]>("/app/transfer-ownership/received", {});
+  }
+
+  /**
+   * Accept an ownership offer made to you — the app changes hands here.
+   * Must be a signed-in person (a service token is refused). An unverified
+   * email on record → `email_not_verified` and the offer stays open.
+   * 409 `offer_not_open` (answered, withdrawn, expired, or not yours) or
+   * `offer_void` (the app was deleted or changed hands another way).
+   */
+  acceptOwnershipOffer(offerTid: string): Promise<OwnershipOfferAccepted> {
+    return this.http.post<OwnershipOfferAccepted>("/app/transfer-ownership/accept", { offer_tid: offerTid });
+  }
+
+  /** Decline an ownership offer made to you; nothing changes. Not open → 409 `offer_not_open`. */
+  declineOwnershipOffer(offerTid: string): Promise<void> {
+    return this.http
+      .post("/app/transfer-ownership/decline", { offer_tid: offerTid })
       .then(() => undefined);
   }
 

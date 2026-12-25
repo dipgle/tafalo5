@@ -219,7 +219,9 @@ export class AccessClient {
   }
 
   /**
-   * Write scope config for the current app. Requires Designer+.
+   * Write scope config for the current app. `field_map` needs Designer+;
+   * `bindings` / `bindings_patch` need Manager+ (PLAT-2: a Designer must not be
+   * able to grant themselves rows).
    *
    * Three patch modes, all optional, applied in order:
    * - `field_map`       — replace (or clear with `null`) the whole field_map.

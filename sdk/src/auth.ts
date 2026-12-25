@@ -172,8 +172,9 @@ export class AuthClient {
    *
    * REFUSALS THROW a {@link Tfl5Error} — catch it and branch on `.code`:
    * `'owns_apps'` (the caller still owns apps — `err.body.app_tids` lists
-   * them; transfer or delete first), `'password_required'`, or
-   * `'totp_required'`.
+   * them; transfer or delete first), `'password_required'`,
+   * `'login_locked'` (wrong passwords here count on the sign-in lockout;
+   * `err.body.retry_after` = seconds to wait), or `'totp_required'`.
    */
   eraseAccount(confirm: { password?: string; code?: string } = {}): Promise<EraseResult> {
     return this.http.post<EraseResult>("/user/data/erase", confirm);

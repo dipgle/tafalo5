@@ -396,7 +396,8 @@ rows the caller may not see.
 
 **Each doc's own ACL applies too** (since 2026-11-17, exactly as on `/app/doc/list`): a row whose
 `editors` / `readers` / `deletable` name anyone is returned only to a caller matching one of them,
-`noaccess` hides it, and the doc's author and the app owner/Managers always see it. Refused rows are
+`noaccess` hides it, and the app owner/Managers always see it (the doc's author too, unless `noaccess`
+names them). Refused rows are
 skipped silently and do not count against `limit`.
 
 ### Gate 3 — row-level scope and PII → **silent row drops and masking**
@@ -525,11 +526,19 @@ the invoking user, before/after content hashes, no values. The row is written
 in the same transaction as the document, so a write that rolls back leaves no
 row behind; it reaches the audit log shortly after, usually within a second.
 
-⚠ **Lifecycle hooks do not fire for bridge writes.** This is deliberate — it
-prevents operator → hook → operator recursion. A doc your module creates through
-`host_mutate` skips `before_create` / `after_create` entirely, so any
-invariant you maintain in a hook will **not** be maintained for it. Enforce it
-in the module too.
+⚠ **Lifecycle hooks fire for bridge writes** (since 2026-12-15; before that
+date they did not). A doc your module creates or updates through
+`host_mutate` passes the resource's `before_create` / `before_update` hooks
+first, declarative and JS, with `ctx.via == "operator"`. A refusal comes back
+as the `host_mutate_failed` error, carrying the hook's code. The resource's
+`after_*` hooks run once your write's transaction has committed: right after
+the call for a stateless operator, after the message commits for a durable
+one, and never if it rolls back. So an invariant an app keeps in a hook holds
+for your writes too.
+
+The one exception prevents operator → hook → operator recursion: a module
+running **as** a lifecycle hook (§1b) writes without firing hooks again. Its
+writes are the hook's own effect.
 
 ⚠ **A write denial is an error, not a silent no-op** — `host_mutate` failures
 come back as `{"ok":false,…,"code":"host_mutate_failed"}`. Unlike

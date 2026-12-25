@@ -141,11 +141,15 @@ await tfl5.resource("order").hooks.set([
 
 For logic that does not fit a declarative hook, a resource can carry small
 JavaScript guards (`before_create_code`, `after_create_code`,
-`before_update_code`, `after_update_code`) set with `putSchema()`. They run in
-a sandbox (about 100 ms, no network or file access) and see a global `ctx`:
-`ctx.data` (the record; changes in `before_*` are kept), `ctx.doc` /
-`ctx.old_doc`, `ctx.user`, `ctx.now_ms`, and `ctx.reject(msg, code?)` to
-refuse the write. Pass `""` to remove a guard.
+`before_update_code`, `after_update_code`, `before_del_code`) set with
+`putSchema()`. They run in a sandbox (about 100 ms, no network or file
+access) and see a global `ctx`: `ctx.data` (the record; changes in
+`before_create` / `before_update` are kept), `ctx.doc` / `ctx.old_doc`,
+`ctx.user`, `ctx.now_ms`, `ctx.via`, and `ctx.reject(msg, code?)` to refuse
+the write. `before_del_code` guards a delete — the record is `ctx.doc`.
+Every write path runs them: the SDK's own calls (`ctx.via` `"http"`), a WASM
+operator (`"operator"`) and a signed ingest source (`"ingest"`). Pass `""`
+to remove a guard.
 
 ## Import from CSV or Excel
 

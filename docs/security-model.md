@@ -37,7 +37,8 @@ security by trusting the client.
 "every array you populate restricts every operation". Doc reads are fenced by the
 app level, the resource-type ACL, scope and — since 2026-11-17 — the doc's own ACL
 arrays; but a doc whose per-doc arrays are all empty is readable by every app
-Reader, and the doc's author and the app owner/Managers always read it. If a
+Reader, and the app owner/Managers always read it (the doc's author too, unless
+its `noaccess` names them). If a
 class of rows must be invisible to someone holding app-Reader, fence it with the
 resource ACL or [scope](scope.md), and read [acl-model.md §5](acl-model.md) before you promise a
 customer that "only their own records are visible".
