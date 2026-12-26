@@ -1969,17 +1969,17 @@ is `if (ctx.doc.author !== ctx.user.tid && "status" in ctx.data)
 ctx.reject("author only", "not_author")`, and "leads only" is
 `ctx.user.roles.includes("r-…")`.
 
-**Sandbox:** ≤ 100 ms wall clock and ≤ 16 MiB heap per invocation;
-single-shot evaluation with no event loop, no `async`, no top-level
+**Sandbox:** ≤ 100 ms per invocation (measured over the hook's OWN run, see below) and ≤ 16 MiB heap per
+invocation; single-shot evaluation with no event loop, no `async`, no top-level
 `await`; no `fetch`, no `require`, no `process`, no filesystem — only the
 JS standard library. Anything needing network or heavier compute belongs
 in a [WASM operator](#wasm-operators--tenant-server-side-code) or a
 `webhook` hook.
 
-**When a hook does not finish (since 2026-12-17):** the 100 ms are the hook's OWN run — they start when your code
-starts, not while the server builds the sandbox or waits for a free worker — and they count only the CPU time your code
-actually uses: a moment where a busy server pauses the hook is not charged to it.
-- `hook_timeout` (400) — your code had used 100 ms of CPU. Retrying will not help; make the hook cheaper.
+**When a hook does not finish.** Two dates matter for the 100 ms budget:
+- **Since 2026-12-17**, the 100 ms are the hook's OWN run — they start when your code starts, not while the server builds the sandbox or waits for a free worker.
+- **Since 2026-12-27**, that budget counts only the CPU time your code actually uses: a moment where a busy server pauses the hook is not charged to it. (Between those dates the same 100 ms window was measured in wall-clock time.)
+- `hook_timeout` (400) — your code had used its 100 ms budget (`100 ms` of CPU since 2026-12-27). Retrying will not help; make the hook cheaper.
 - `hook_busy` (400) — the server had no free worker within 2 s, so the hook never ran. Retry (with a bound).
 - After either one from a **before** hook, **nothing was written** — the hook runs before the write, so a retry
   cannot double a row. An **after** hook's failure never fails the call (the write is already committed).
