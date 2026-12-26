@@ -1977,8 +1977,9 @@ in a [WASM operator](#wasm-operators--tenant-server-side-code) or a
 `webhook` hook.
 
 **When a hook does not finish (since 2026-12-17):** the 100 ms are the hook's OWN run — they start when your code
-starts, not while the server builds the sandbox or waits for a free worker.
-- `hook_timeout` (400) — your code was still running at 100 ms. Retrying will not help; make the hook cheaper.
+starts, not while the server builds the sandbox or waits for a free worker — and they count only the CPU time your code
+actually uses: a moment where a busy server pauses the hook is not charged to it.
+- `hook_timeout` (400) — your code had used 100 ms of CPU. Retrying will not help; make the hook cheaper.
 - `hook_busy` (400) — the server had no free worker within 2 s, so the hook never ran. Retry (with a bound).
 - After either one from a **before** hook, **nothing was written** — the hook runs before the write, so a retry
   cannot double a row. An **after** hook's failure never fails the call (the write is already committed).
