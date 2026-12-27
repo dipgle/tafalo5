@@ -1969,18 +1969,32 @@ is `if (ctx.doc.author !== ctx.user.tid && "status" in ctx.data)
 ctx.reject("author only", "not_author")`, and "leads only" is
 `ctx.user.roles.includes("r-…")`.
 
-**Sandbox:** ≤ 100 ms per invocation (measured over the hook's OWN run, see below) and ≤ 16 MiB heap per
+**Sandbox:** ≤ 500 ms of the hook's OWN CPU time per invocation (platform default; see below), with a
+2 000 ms wall backstop, and ≤ 16 MiB heap per
 invocation; single-shot evaluation with no event loop, no `async`, no top-level
 `await`; no `fetch`, no `require`, no `process`, no filesystem — only the
 JS standard library. Anything needing network or heavier compute belongs
 in a [WASM operator](#wasm-operators--tenant-server-side-code) or a
 `webhook` hook.
 
-**When a hook does not finish.** Two dates matter for the 100 ms budget:
-- **Since 2026-12-17**, the 100 ms are the hook's OWN run — they start when your code starts, not while the server builds the sandbox or waits for a free worker.
-- **Since 2026-12-27**, that budget counts only the CPU time your code actually uses: a moment where a busy server pauses the hook is not charged to it. (Between those dates the same 100 ms window was measured in wall-clock time.)
-- `hook_timeout` (400) — your code had used its 100 ms budget (`100 ms` of CPU since 2026-12-27). A cheap hook can still be interrupted when the server host is busy: retrying once after 300–900 ms is reasonable, and if it keeps happening, make the hook cheaper.
-- `hook_busy` (400) — the server had no free worker within 2 s, so the hook never ran. Retry (with a bound).
+**When a hook does not finish.** Three budgets bound one invocation; the defaults below are what a platform
+operator can change in **Studio › Operator › Inventory › Hooks**:
+- **CPU budget: 500 ms** (default, since **2026-12-27**; was 100 ms before). It counts only the CPU time your
+  code actually uses — a moment where a busy server pauses the hook is not charged to it. The CPU budget may be
+  set from 50 ms up to the wall backstop.
+- **Wall backstop: 2 000 ms** (default), from the start of the eval. A host stall longer than this interrupts
+  the hook even if the CPU budget is not exhausted.
+- **Queue budget: 2 000 ms** (default): how long the hook may wait for a free server worker. Past it the hook
+  never runs.
+- **Since 2026-12-17**, the hook's run starts when your code starts — not while the server builds the sandbox
+  or waits for a free worker. (From 17/12 to 27/12 the 100 ms budget was measured in wall-clock time over that
+  own run; before 17/12 it included setup and queue.)
+- `hook_timeout` (400) — the hook's CPU budget or the wall backstop interrupted it (since 2026-12-27 the default
+  CPU budget is 500 ms and counts only the hook's own CPU time). A cheap hook can still be interrupted when the
+  server host is busy: retrying once after 300–900 ms is reasonable, and if it keeps happening, make the hook
+  cheaper.
+- `hook_busy` (400) — the server had no free worker within the queue budget (default 2 s), so the hook never
+  ran. Retry (with a bound).
 - After either one from a **before** hook, **nothing was written** — the hook runs before the write, so a retry
   cannot double a row. An **after** hook's failure never fails the call (the write is already committed).
 
@@ -3841,7 +3855,8 @@ scoped to its `app_tid` and can never see another app's data.
 
 There are now **two** sandboxed code lanes, and they solve different
 problems. A [JS code hook](#js-code-hooks) is the cheap one: it lives on
-the resource, runs with a 100 ms budget, and is ideal for
+the resource, runs under the platform's JS hook budgets (500 ms of CPU time and a 2 s wall backstop by
+default, configurable by a platform operator), and is ideal for
 cross-field validation or deriving a value on write. A WASM operator is
 the heavy one: a compiled module you upload and version, with a much
 larger compute budget and — uniquely — a bridge that can read and write

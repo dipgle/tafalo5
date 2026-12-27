@@ -142,7 +142,8 @@ await tfl5.resource("order").hooks.set([
 For logic that does not fit a declarative hook, a resource can carry small
 JavaScript guards (`before_create_code`, `after_create_code`,
 `before_update_code`, `after_update_code`, `before_del_code`) set with
-`putSchema()`. They run in a sandbox (about 100 ms, no network or file
+`putSchema()`. They run in a sandbox (500 ms of CPU time and a 2 s wall
+backstop by default — platform settings — no network or file
 access) and see a global `ctx`: `ctx.data` (the record; changes in
 `before_create` / `before_update` are kept), `ctx.doc` / `ctx.old_doc`,
 `ctx.user`, `ctx.now_ms`, `ctx.via`, and `ctx.reject(msg, code?)` to refuse

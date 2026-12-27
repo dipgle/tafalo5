@@ -588,7 +588,11 @@ Be honest with yourself about these before you design:
   sandboxed code lane alongside WASM. Code lives in the resource's own
   `before_create_code` / `after_create_code` / `before_update_code` /
   `after_update_code` / `before_del_code` fields and runs bounded to
-  **100 ms** wall time and a **16 MiB** heap. A *before* hook may rewrite
+  **500 ms of CPU time** and a **2 000 ms** wall backstop (platform defaults;
+  a platform operator can change them in Studio › Operator › Inventory ›
+  Hooks) and a **16 MiB** heap. `hook_timeout` means a budget interrupted the
+  hook; `hook_busy` means no server worker was free within the queue budget
+  (2 000 ms default) so it never ran. A *before* hook may rewrite
   the payload (create / update) or reject the write — the refusal arrives
   as the static `code: "hook_reject"` with your own tag folded into `msg`
   as `[<tag>] …`, so branch on the code and display the tag.

@@ -75,6 +75,11 @@ says so:
 - JS hooks (server, 2026-12-17): `hook_busy` (400) means no server worker was free within 2 000 ms. The hook never
   ran and nothing was written, so a retry is safe. `hook_timeout` still means the hook's own code ran over 100 ms,
   now counted from the first line of hook code.
+- JS hooks (server, 2026-12-27): the three budgets are platform settings (Studio › Operator › Inventory › Hooks).
+  Defaults: **500 ms** of the hook's own CPU time (was 100 ms, measured in wall-clock time from 17/12 to 27/12),
+  a **2 000 ms** wall backstop, and a **2 000 ms** queue budget. `hook_timeout` (400) means the CPU budget or
+  the wall backstop interrupted the hook; `hook_busy` (400) means no free server worker within the queue budget,
+  so the hook never ran (retry-safe). Both from a *before* hook leave nothing written.
 
 - `billing.invoices.email()`: a new failure outcome, `owner_email_unreadable` —
   the app owner has an email address on file and the server could not
